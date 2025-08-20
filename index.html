@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Vibration Stud Finder</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            touch-action: none; /* Prevents scrolling on mobile */
+        }
+        .indicator-bar-inner {
+            transition: height 0.1s ease-out, background-color 0.2s ease-in-out;
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white flex flex-col items-center justify-center min-h-screen p-4">
+
+    <div class="w-full max-w-md text-center">
+        <h1 class="text-3xl font-bold text-cyan-400 mb-2">Vibration Stud Finder</h1>
+        <p class="text-gray-400 mb-6">An experimental tool using your phone's vibration and microphone.</p>
+
+        <!-- Main UI Card -->
+        <div class="bg-gray-800 rounded-2xl p-6 shadow-2xl">
+            
+            <!-- Status Display -->
+            <div id="status-display" class="mb-6 h-16 flex items-center justify-center rounded-lg bg-gray-900 transition-colors duration-300">
+                <p id="status-text" class="text-xl font-medium text-gray-300">Press Start to Calibrate</p>
+            </div>
+
+            <!-- Visualizer -->
+            <div class="flex justify-center items-end h-64 bg-gray-900 rounded-lg overflow-hidden p-4">
+                <div id="indicator-bar" class="w-24 bg-gray-700 rounded-md flex items-end">
+                    <div id="indicator-bar-inner" class="w-full bg-cyan-500 rounded-md" style="height: 0%;"></div>
+                </div>
+            </div>
+
+            <!-- Start/Stop Button -->
+            <button id="toggle-button" class="w-full mt-6 bg-cyan-600 hover:bg-cyan-700 text-white font-bold py-4 px-6 rounded-lg text-xl transition-all duration-300 transform active:scale-95">
+                Start
+            </button>
+        </div>
+
+        <!-- Instructions -->
+        <div class="mt-6 text-left text-gray-400 bg-gray-800 rounded-lg p-4">
+            <h2 class="font-semibold text-lg text-white mb-2">How to Use:</h2>
+            <ol class="list-decimal list-inside space-y-2">
+                <li>Press <strong>Start</strong>. The app will calibrate for 2 seconds.</li>
+                <li>Place your phone flat against a <strong>smooth wall</strong>.</li>
+                <li>Slide the phone <strong>slowly and steadily</strong> across the wall.</li>
+                <li>The indicator will turn <span class="text-green-400 font-semibold">GREEN</span> when a stud is likely detected.</li>
+            </ol>
+            <p class="text-sm mt-4 text-amber-400"><strong>Note:</strong> This is an experimental tool. Accuracy can be affected by wall texture, phone case, and sliding speed. Always use caution.</p>
+        </div>
+
+    </div>
+
+    <script>
+        // --- DOM Elements ---
+        const toggleButton = document.getElementById('toggle-button');
+        const statusBar = document.getElementById('indicator-bar-inner');
+        const statusText = document.getElementById('status-text');
+        const statusDisplay = document.getElementById('status-display');
+
+        // --- Web Audio API and State ---
+        let audioContext;
+        let analyser;
+        let microphone;
+        let dataArray;
+        let isRunning = false;
+        let animationFrameId;
+
+        // --- Analysis Parameters ---
+        let baseline = 0; // Average frequency amplitude for a hollow wall
+        const CALIBRATION_TIME = 2000; // 2 seconds
+        const SENSITIVITY = 0.75; // Lower is more sensitive. 0.75 means a 25% drop in resonance triggers detection.
+        const TARGET_FREQ_RANGE = [80, 200]; // Hz - typical resonant frequencies for drywall
+
+        // --- Vibration ---
+        let vibrationInterval;
+
+        // --- Main Toggle Function ---
+        toggleButton.addEventListener('click', () => {
+            if (isRunning) {
+                stop();
+            } else {
+                start();
+            }
+        });
+
+        /**
+         * Initializes audio context, requests microphone access, and starts the process.
+         */
+        async function start() {
+            try {
+                // --- Initialize Audio ---
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                microphone = audioContext.createMediaStreamSource(stream);
+                analyser = audioContext.createAnalyser();
+                analyser.fftSize = 2048;
+                microphone.connect(analyser);
+                dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+                // --- UI Update: Calibrating ---
+                toggleButton.textContent = 'Calibrating...';
+                toggleButton.disabled = true;
+                statusText.textContent = 'Calibrating... Hold Still';
+                statusDisplay.classList.remove('bg-green-800');
+                statusDisplay.classList.add('bg-gray-900');
+
+                // --- Start Vibration ---
+                startVibration();
+
+                // --- Calibrate ---
+                calibrate().then(() => {
+                    // --- UI Update: Running ---
+                    isRunning = true;
+                    toggleButton.textContent = 'Stop';
+                    toggleButton.disabled = false;
+                    statusText.textContent = 'Searching...';
+                    
+                    // --- Start Analysis Loop ---
+                    analyze();
+                });
+
+            } catch (err) {
+                console.error('Error accessing microphone:', err);
+                statusText.textContent = 'Microphone access denied.';
+                alert('Could not access the microphone. Please grant permission and try again.');
+            }
+        }
+
+        /**
+         * Stops the vibration and audio analysis.
+         */
+        function stop() {
+            if (vibrationInterval) clearInterval(vibrationInterval);
+            if (navigator.vibrate) navigator.vibrate(0); // Stop any ongoing vibration
+
+            if (microphone) microphone.mediaStream.getTracks().forEach(track => track.stop());
+            if (audioContext) audioContext.close();
+            if (animationFrameId) cancelAnimationFrame(animationFrameId);
+            
+            isRunning = false;
+            toggleButton.textContent = 'Start';
+            statusText.textContent = 'Press Start to Calibrate';
+            statusBar.style.height = '0%';
+            statusBar.classList.remove('bg-green-500');
+            statusBar.classList.add('bg-cyan-500');
+            statusDisplay.classList.remove('bg-green-800');
+            statusDisplay.classList.add('bg-gray-900');
+        }
+
+        /**
+         * Starts a continuous vibration pattern.
+         */
+        function startVibration() {
+            if (navigator.vibrate) {
+                // Use an interval to create a continuous vibration effect
+                vibrationInterval = setInterval(() => navigator.vibrate(200), 200);
+            } else {
+                statusText.textContent = 'Vibration not supported.';
+            }
+        }
+
+        /**
+         * Listens for a few seconds to establish a baseline for a hollow wall.
+         */
+        function calibrate() {
+            return new Promise(resolve => {
+                let calibrationData = [];
+                const calibrationStartTime = Date.now();
+
+                function recordCalibration() {
+                    if (Date.now() - calibrationStartTime < CALIBRATION_TIME) {
+                        analyser.getByteFrequencyData(dataArray);
+                        const resonance = getResonance();
+                        calibrationData.push(resonance);
+                        requestAnimationFrame(recordCalibration);
+                    } else {
+                        // Average the readings to get a stable baseline
+                        baseline = calibrationData.reduce((a, b) => a + b, 0) / calibrationData.length;
+                        console.log('Calibration complete. Baseline:', baseline);
+                        resolve();
+                    }
+                }
+                recordCalibration();
+            });
+        }
+
+        /**
+         * The main analysis loop, called for every animation frame.
+         */
+        function analyze() {
+            if (!isRunning) return;
+
+            analyser.getByteFrequencyData(dataArray);
+            const currentResonance = getResonance();
+
+            // --- Stud Detection Logic ---
+            // A stud is detected if the current resonance is significantly lower than the baseline
+            const isStudDetected = currentResonance < (baseline * SENSITIVITY) && baseline > 10; // baseline > 10 avoids false positives in silence
+
+            // --- UI Update ---
+            updateVisualizer(currentResonance, isStudDetected);
+
+            animationFrameId = requestAnimationFrame(analyze);
+        }
+
+        /**
+         * Calculates the average amplitude within the target frequency range.
+         * @returns {number} The average resonance value.
+         */
+        function getResonance() {
+            const nyquist = audioContext.sampleRate / 2;
+            const binWidth = nyquist / analyser.frequencyBinCount;
+
+            const startIndex = Math.floor(TARGET_FREQ_RANGE[0] / binWidth);
+            const endIndex = Math.floor(TARGET_FREQ_RANGE[1] / binWidth);
+
+            let sum = 0;
+            for (let i = startIndex; i <= endIndex; i++) {
+                sum += dataArray[i];
+            }
+            return sum / (endIndex - startIndex + 1);
+        }
+
+        /**
+         * Updates the UI elements based on the analysis.
+         * @param {number} value - The current resonance value.
+         * @param {boolean} isDetected - Whether a stud is currently detected.
+         */
+        function updateVisualizer(value, isDetected) {
+            // Normalize the height based on the baseline. Capped at 100%.
+            const heightPercentage = Math.min(100, (value / (baseline * 1.2)) * 100);
+            statusBar.style.height = `${heightPercentage}%`;
+
+            if (isDetected) {
+                statusBar.classList.remove('bg-cyan-500');
+                statusBar.classList.add('bg-green-500');
+                statusText.textContent = 'Stud Detected!';
+                statusDisplay.classList.add('bg-green-800');
+                statusDisplay.classList.remove('bg-gray-900');
+            } else {
+                statusBar.classList.remove('bg-green-500');
+                statusBar.classList.add('bg-cyan-500');
+                statusText.textContent = 'Searching...';
+                statusDisplay.classList.remove('bg-green-800');
+                statusDisplay.classList.add('bg-gray-900');
+            }
+        }
+    </script>
+</body>
+</html>
